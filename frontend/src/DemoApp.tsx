@@ -102,7 +102,7 @@ export function DemoApp() {
     new HttpAgent({
       url: getAgentHttpUrl(),
       threadId: getOrCreateThreadId("demo-workspace"),
-      description: "Quiz + A2UI + Plotly iframe",
+      description: "Quiz + A2UI + chart preview",
       initialState: {},
     }),
   );
@@ -126,18 +126,18 @@ export function DemoApp() {
   const calculatorDemoPrompt = "Create an A2UI calculator and show it now.";
   const builder3dDemoPrompt =
     "Show the A2UI 3D builder and add one cube, one sphere, and one cylinder to scene_3d using set_scene_3d.";
-  const plotlySinPrompt =
+  const chartSinPrompt =
     "Explain briefly what a sine wave represents, then call show_interactive_chart with chart_title 'sin(x)' and python_code that sets x = np.linspace(-6.28, 6.28, 400), y = np.sin(x), fig = go.Figure(go.Scatter(x=x, y=y, mode='lines', name='sin')), and fig.update_layout(title='sin(x)', xaxis_title='x', yaxis_title='y').";
-  const plotly3dPrompt =
+  const chart3dPrompt =
     "Call show_interactive_chart with chart_title '3D scatter demo' and python_code that creates ~120 random points in 3D with go.Scatter3d (mode='markers'), assigns to fig, and uses fig.update_layout with scene_axis titles x/y/z. Add one sentence about rotating the plot with the mouse.";
-  const plotlyRegressionPrompt =
+  const chartRegressionPrompt =
     "In one short paragraph explain linear regression, then call show_interactive_chart with chart_title 'Noisy linear fit'. python_code: np.random.seed(7); n=80; x=np.linspace(0,5,n); true_y=1.2*x-0.5; y=true_y+np.random.normal(0,0.35,n); fig=go.Figure(); fig.add_trace(go.Scatter(x=x,y=y,mode='markers',name='data')); fig.add_trace(go.Scatter(x=x,y=true_y,mode='lines',name='true line')); fig.update_layout(xaxis_title='x',yaxis_title='y',legend_title_text='');";
 
   function createAgentForCurrentThread() {
     return new HttpAgent({
       url: getAgentHttpUrl(),
       threadId: getOrCreateThreadId("demo-workspace"),
-      description: "Quiz + A2UI + Plotly iframe",
+      description: "Quiz + A2UI + chart preview",
       initialState: {},
     });
   }
@@ -342,25 +342,25 @@ export function DemoApp() {
     void runUserTurn(builder3dDemoPrompt);
   }
 
-  function runPlotlySinDemo() {
-    void runUserTurn(plotlySinPrompt);
+  function runChartSinDemo() {
+    void runUserTurn(chartSinPrompt);
   }
 
-  function runPlotly3dDemo() {
-    void runUserTurn(plotly3dPrompt);
+  function runChart3dDemo() {
+    void runUserTurn(chart3dPrompt);
   }
 
-  function runPlotlyRegressionDemo() {
-    void runUserTurn(plotlyRegressionPrompt);
+  function runChartRegressionDemo() {
+    void runUserTurn(chartRegressionPrompt);
   }
 
   function runQuickAction(action: (typeof QUICK_ACTIONS)[number]["key"]) {
     if (action === "quiz") return runQuizDemo();
     if (action === "calculator") return runCalculatorDemo();
     if (action === "scene") return run3dBuilderDemo();
-    if (action === "sin") return runPlotlySinDemo();
-    if (action === "scatter3d") return runPlotly3dDemo();
-    return runPlotlyRegressionDemo();
+    if (action === "sin") return runChartSinDemo();
+    if (action === "scatter3d") return runChart3dDemo();
+    return runChartRegressionDemo();
   }
 
   function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -386,7 +386,7 @@ export function DemoApp() {
         <div className="v0-chat-scroll" role="log" aria-live="polite">
           {lines.length === 0 && !streaming ? (
             <div className="v0-chat-empty-state">
-              <p className="v0-chat-eyebrow">AG-UI Workspace</p>
+              <p className="v0-chat-eyebrow">Learning workspace</p>
               <h1>What can we build together?</h1>
               <p className="chat-empty">
                 Ask for a quiz, calculator, 3D builder, or a generated chart. The live preview stays on the right,

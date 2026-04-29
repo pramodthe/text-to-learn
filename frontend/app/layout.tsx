@@ -1,9 +1,28 @@
-import type { Metadata } from "next";
 import "./globals.css";
+import type { Metadata, Viewport } from "next";
+import { DM_Sans, Literata } from "next/font/google";
+
+const fontUi = DM_Sans({
+  subsets: ["latin"],
+  variable: "--font-ui",
+  display: "swap",
+});
+
+const fontBrand = Literata({
+  subsets: ["latin"],
+  variable: "--font-brand",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
-  title: "Copilot Workspace",
-  description: "Chat and preview workspace powered by the existing AG-UI backend.",
+  title: "Text-to-Learn",
+  description:
+    "Turn questions into understanding. Chat with an AI learning assistant and get explanations, quizzes, charts, and interactive tools in one place.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({
@@ -13,7 +32,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body className={`${fontUi.variable} ${fontBrand.variable}`}>{children}</body>
     </html>
   );
 }

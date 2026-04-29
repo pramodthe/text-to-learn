@@ -7,11 +7,12 @@ import random
 from typing import Annotated, Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware.types import AgentState
-from langchain_core.messages import ToolMessage
+from langchain.agents.middleware.types import AgentMiddleware, AgentState
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import InjectedToolCallId, tool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 from typing_extensions import NotRequired
 
@@ -56,6 +57,44 @@ class SharedDemoState(AgentState[None]):
     """Append-only tab history: [{id,title,html,kind,created_at,updated}]"""
     active_iframe_tab_id: NotRequired[Annotated[str, _last_wins]]
     """The active tab id selected in the iframe workspace."""
+
+
+class _ClearStaleA2UIMiddleware(AgentMiddleware[SharedDemoState, None, Any]):
+    """Reset A2UI panel state for each new *chat* user turn.
+
+    `a2ui_messages` is merged with _last_wins, so it otherwise stays in checkpointed
+    state forever and the client would show the A2UI card on every later response.
+    A2UI button follow-ups send HumanMessages that start with `A2UI ` — we keep
+    existing messages for those runs so the calculator / builder surface stays mounted.
+    """
+
+    state_schema = SharedDemoState  # type: ignore[assignment]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tools = []
+
+    def _clear_if_non_a2ui_followup(self, state: SharedDemoState) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        for m in reversed(messages):
+            if not isinstance(m, HumanMessage):
+                continue
+            content = m.content
+            text = content.strip() if isinstance(content, str) else ""
+            if text.startswith("A2UI "):
+                return None
+            return {"a2ui_messages": []}
+        return {"a2ui_messages": []}
+
+    def before_agent(
+        self, state: SharedDemoState, runtime: Runtime[None]
+    ) -> dict[str, Any] | None:
+        return self._clear_if_non_a2ui_followup(state)
+
+    async def abefore_agent(
+        self, state: SharedDemoState, runtime: Runtime[None]
+    ) -> dict[str, Any] | None:
+        return self._clear_if_non_a2ui_followup(state)
 
 
 def _normalize_questions(raw: list[dict]) -> list[dict[str, Any]]:
@@ -439,6 +478,7 @@ def build_langgraph_agent() -> LangGraphAgent:
             set_scene_3d,
             clear_scene_3d,
         ],
+        middleware=[_ClearStaleA2UIMiddleware()],
         system_prompt=(
             "You help the user run demos over AG-UI shared state.\n"
             "1) Quiz: When asked for a quiz, call create_quiz with a short title and a list of "
@@ -448,7 +488,9 @@ def build_langgraph_agent() -> LangGraphAgent:
             "3) Calculator: When the user asks for a calculator (including typos), call show_a2ui_calculator.\n"
             "4) 3D Builder: If asked for 3D / lego / blocks / scene editor, call show_a2ui_3d_builder.\n"
             "5) Interactive charts: When the user asks to plot, graph, visualize data, or explain a concept with a chart, "
-            "call show_interactive_chart. python_code must assign `fig` using go, px, np, pd "
+            "call show_interactive_chart. If you tell the user you will show an interactive chart or visualization, "
+            "you must call show_interactive_chart in that same turn — prose alone does not render anything in the UI.\n"
+            "   python_code must assign `fig` using go, px, np, pd "
             "(e.g. fig = go.Figure(...); fig.update_layout(...)). No imports — they are stripped.\n"
             "   Each show_interactive_chart call creates a new tab in iframe_tabs and makes it active.\n"
             "   If the user asks to open/switch to a previous interactive UI, use set_active_iframe_tab.\n"

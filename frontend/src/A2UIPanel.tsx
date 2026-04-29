@@ -40,6 +40,7 @@ export function A2UIPanel({ messages, onA2UIAction }: Props) {
   const onA2UIActionRef = useRef(onA2UIAction);
   const processorRef = useRef<MessageProcessor<ReactComponentImplementation> | null>(null);
   const calcDisplayRef = useRef("0");
+  const lastServerMessagesJsonRef = useRef<string>("");
 
   useEffect(() => {
     onA2UIActionRef.current = onA2UIAction;
@@ -112,6 +113,10 @@ export function A2UIPanel({ messages, onA2UIAction }: Props) {
 
   useEffect(() => {
     if (!messages?.length) return;
+    const serialized = JSON.stringify(messages);
+    if (serialized === lastServerMessagesJsonRef.current) return;
+    lastServerMessagesJsonRef.current = serialized;
+
     const includesCalculatorDisplay = messages.some((m) => {
       if (!m || typeof m !== "object") return false;
       const update = (m as { updateDataModel?: unknown }).updateDataModel;
@@ -127,20 +132,12 @@ export function A2UIPanel({ messages, onA2UIAction }: Props) {
   }, [messages, processor]);
 
   return (
-    <section className="a2ui-panel" aria-label="A2UI surface">
-      <h2>A2UI surface (v0.9)</h2>
-      <p className="a2ui-hint">
-        JSON messages from shared state → <code>MessageProcessor</code> →{" "}
-        <code>A2uiSurface</code> (<code>basicCatalog</code>). This is declarative UI, not
-        hand-authored JSX for this layout. Try asking for an A2UI calculator and use its buttons.
-      </p>
+    <section className="a2ui-panel" aria-label="Generated interface">
       <div className="a2ui-surface-wrap a2ui-surface">
         {surface ? (
           <A2uiSurface surface={surface} />
         ) : (
-          <p className="a2ui-placeholder">
-            Ask the assistant to “show the A2UI demo” to stream messages into the renderer.
-          </p>
+          <p className="a2ui-placeholder">Content from the assistant will appear here.</p>
         )}
       </div>
     </section>

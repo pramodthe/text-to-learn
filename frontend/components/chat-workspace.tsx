@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HttpAgent } from "@ag-ui/client";
 import { A2UIPanel } from "@/src/A2UIPanel";
@@ -44,7 +45,7 @@ function readQuiz(snapshot: unknown): QuizState | null {
 function readA2uiMessages(snapshot: unknown): Record<string, unknown>[] | undefined {
   if (!snapshot || typeof snapshot !== "object") return undefined;
   const raw = (snapshot as Record<string, unknown>).a2ui_messages;
-  if (!Array.isArray(raw)) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
   return raw as Record<string, unknown>[];
 }
 
@@ -98,13 +99,21 @@ function readActiveIframeTabId(snapshot: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw : null;
 }
 
+const AssistantMarkdown = dynamic(
+  () => import("./assistant-markdown").then((m) => m.AssistantMarkdown),
+  {
+    ssr: false,
+    loading: () => <div className="assistant-markdown" />,
+  },
+);
+
 export function ChatWorkspace() {
   const [agent, setAgent] = useState(
     () =>
       new HttpAgent({
         url: getAgentHttpUrl(),
-        threadId: getOrCreateThreadId("fragments-rewrite"),
-        description: "AG-UI workspace",
+        threadId: getOrCreateThreadId("text-to-learn"),
+        description: "Text-to-Learn workspace",
         initialState: {},
       }),
   );
@@ -121,12 +130,14 @@ export function ChatWorkspace() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  /** Avoid setState + A2UIPanel work on every duplicate AG-UI snapshot (same a2ui_messages). */
+  const lastA2uiSnapshotSigRef = useRef<string | null>(null);
 
   function createAgentForCurrentThread() {
     return new HttpAgent({
       url: getAgentHttpUrl(),
-      threadId: getOrCreateThreadId("fragments-rewrite"),
-      description: "AG-UI workspace",
+      threadId: getOrCreateThreadId("text-to-learn"),
+      description: "Text-to-Learn workspace",
       initialState: {},
     });
   }
@@ -148,13 +159,26 @@ export function ChatWorkspace() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [turns, streaming, quiz, a2uiMessages, scene3d]);
+    // Do not depend on a2uiMessages — snapshots fire many times per run and would spam scroll + layout.
+  }, [turns, streaming, quiz, scene3d]);
 
   function applySnapshot(snapshot: unknown) {
     const nextQuiz = readQuiz(snapshot);
     if (nextQuiz) setQuiz(nextQuiz);
-    const nextA2ui = readA2uiMessages(snapshot);
-    if (nextA2ui) setA2uiMessages(nextA2ui);
+    // LangGraph keeps `a2ui_messages` in shared state after the first A2UI tool call, so every later
+    // snapshot still includes it unless we clear from snapshots or when the user sends a new prompt.
+    if (
+      snapshot &&
+      typeof snapshot === "object" &&
+      Object.prototype.hasOwnProperty.call(snapshot, "a2ui_messages")
+    ) {
+      const parsed = readA2uiMessages(snapshot);
+      const sig = parsed === undefined ? "__none__" : JSON.stringify(parsed);
+      if (sig !== lastA2uiSnapshotSigRef.current) {
+        lastA2uiSnapshotSigRef.current = sig;
+        setA2uiMessages(parsed);
+      }
+    }
     const nextScene = readScene3d(snapshot);
     if (nextScene) setScene3d(nextScene);
     const nextChart = readChartIframe(snapshot);
@@ -165,8 +189,13 @@ export function ChatWorkspace() {
     if (nextActive) setActiveTabId(nextActive);
   }
 
-  async function runTurn(text: string) {
+  async function runTurn(text: string, opts?: { clearA2ui?: boolean }) {
     if (!text.trim() || busy) return;
+
+    if (opts?.clearA2ui) {
+      lastA2uiSnapshotSigRef.current = null;
+      setA2uiMessages(undefined);
+    }
 
     const userTurnId = crypto.randomUUID();
     const previousAssistantIds = new Set(
@@ -223,7 +252,7 @@ export function ChatWorkspace() {
       const rawMessage = e instanceof Error ? e.message : String(e);
       const message =
         rawMessage === "Failed to fetch"
-          ? "Cannot reach the backend agent at http://127.0.0.1:8001. Start the FastAPI backend and make sure CORS allows http://localhost:3000."
+          ? "Cannot connect to the assistant service. Check your connection and try again. If this persists, the service may be unavailable."
           : rawMessage;
       setError(message);
       setTurns((prev) =>
@@ -239,13 +268,13 @@ export function ChatWorkspace() {
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    void runTurn(input.trim());
+    void runTurn(input.trim(), { clearA2ui: true });
   }
 
   function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void runTurn(input.trim());
+      void runTurn(input.trim(), { clearA2ui: true });
     }
   }
 
@@ -257,8 +286,19 @@ export function ChatWorkspace() {
     });
   }
 
+  function stopRun() {
+    try {
+      agent.abortRun();
+    } catch {
+      /* noop */
+    }
+    void agent.detachActiveRun();
+    setBusy(false);
+    setStreaming("");
+  }
+
   function resetWorkspace() {
-    resetThreadId("fragments-rewrite");
+    resetThreadId("text-to-learn");
     setAgent(createAgentForCurrentThread());
     setTurns([]);
     setInput("");
@@ -266,6 +306,7 @@ export function ChatWorkspace() {
     setBusy(false);
     setError(null);
     setQuiz(null);
+    lastA2uiSnapshotSigRef.current = null;
     setA2uiMessages(undefined);
     setScene3d(null);
     setChartIframe(null);
@@ -275,25 +316,38 @@ export function ChatWorkspace() {
 
   return (
     <main className="workspace-shell">
-      <section className="chat-column">
-        <header className="topbar">
-          <div>
-            <p className="eyebrow">Fragments-style Rewrite</p>
-            <h1>Copilot Workspace</h1>
+      <header className="app-topbar" role="banner">
+        <div className="app-topbar-inner">
+          <div className="app-brand">
+            <span className="app-logo" aria-hidden="true" />
+            <div className="app-brand-text">
+              <span className="app-wordmark">Text-to-Learn</span>
+              <span className="app-tagline">Learn through conversation</span>
+            </div>
           </div>
-          <button type="button" className="ghost-button" onClick={resetWorkspace}>
-            New chat
-          </button>
-        </header>
+          <div className="topbar-actions">
+            {busy ? (
+              <button type="button" className="topbar-button topbar-button-muted" onClick={stopRun}>
+                Stop
+              </button>
+            ) : null}
+            <button type="button" className="topbar-button topbar-button-primary" onClick={resetWorkspace}>
+              New chat
+            </button>
+          </div>
+        </div>
+      </header>
 
-        <div className="chat-scroll">
+      <div className="workspace-body">
+        <section className="chat-column">
+          <div className="chat-scroll">
           {turns.length === 0 ? (
             <section className="hero">
-              <p className="eyebrow">Start here</p>
-              <h2>Build with chat, inspect in preview.</h2>
+              <p className="hero-eyebrow">Start here</p>
+              <h2 className="hero-title">Ask. Explore. Understand.</h2>
               <p className="hero-copy">
-                This rewrite keeps your current AG-UI backend but moves the frontend to a cleaner
-                chat and preview layout inspired by fragments.
+                Describe what you want to learn. You will get clear explanations, quick knowledge checks, and
+                visual aids—quizzes, charts, and interactive previews appear in the panel as you go.
               </p>
             </section>
           ) : null}
@@ -302,7 +356,12 @@ export function ChatWorkspace() {
             <div className="turn" key={turn.id}>
               <div className="message user-message">{turn.user}</div>
               <div className="message assistant-message">
-                {turn.assistant || (busy && turns[turns.length - 1]?.id === turn.id ? streaming : "")}
+                <AssistantMarkdown
+                  text={
+                    turn.assistant ||
+                    (busy && turns[turns.length - 1]?.id === turn.id ? streaming : "")
+                  }
+                />
               </div>
             </div>
           ))}
@@ -323,7 +382,7 @@ export function ChatWorkspace() {
             </div>
           ) : null}
           <div ref={endRef} />
-        </div>
+          </div>
 
         <footer className="composer-shell">
           <div className="prompt-chips">
@@ -333,7 +392,7 @@ export function ChatWorkspace() {
                 type="button"
                 className="chip"
                 disabled={busy}
-                onClick={() => void runTurn(prompt)}
+                onClick={() => void runTurn(prompt, { clearA2ui: true })}
               >
                 {prompt}
               </button>
@@ -346,7 +405,7 @@ export function ChatWorkspace() {
             <textarea
               ref={composerRef}
               value={input}
-              placeholder="Message Copilot..."
+              placeholder="Ask anything to learn…"
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleComposerKeyDown}
               disabled={busy}
@@ -359,21 +418,10 @@ export function ChatWorkspace() {
             </div>
           </form>
         </footer>
-      </section>
+        </section>
 
       <aside className="preview-column">
         <div className="preview-shell">
-          <div className="preview-bar">
-            <div className="traffic-lights" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </div>
-            <div className="preview-address">
-              {activeTab ? `preview://${activeTab.id}` : "Preview is waiting for generated output"}
-            </div>
-          </div>
-
           <div className="preview-tabs" role="tablist" aria-label="Generated previews">
             {iframeTabs.length === 0 ? (
               <span className="empty-copy">No generated preview yet.</span>
@@ -401,6 +449,7 @@ export function ChatWorkspace() {
           </div>
         </div>
       </aside>
+      </div>
     </main>
   );
 }

@@ -1,6 +1,6 @@
 type Props = {
   title: string;
-  /** Full HTML document from Plotly `fig.to_html(include_plotlyjs="cdn")` — rendered inside a sandboxed iframe. */
+  /** Full HTML document for the interactive chart, rendered inside a sandboxed iframe. */
   html: string | null;
 };
 
@@ -8,10 +8,10 @@ export function ChartIframePanelPlotly({ title, html }: Props) {
   if (!html?.trim()) {
     return (
       <section className="chart-iframe-panel" aria-label="Interactive chart">
-        <h2>Interactive chart</h2>
+        <h2>Charts & visuals</h2>
         <p className="chart-iframe-empty">
-          Ask for a plot or graph — the agent runs Plotly on the server and loads the chart here inside an
-          iframe (Plotly.js from CDN, not in the main app bundle).
+          Ask for a chart or graph in the chat. When your tutor generates one, it will show here beside your
+          conversation.
         </p>
       </section>
     );
@@ -21,7 +21,7 @@ export function ChartIframePanelPlotly({ title, html }: Props) {
     <section className="chart-iframe-panel" aria-label="Interactive chart">
       <h2>{title}</h2>
       <p className="chart-iframe-hint">
-        Sandboxed iframe — zoom and pan use Plotly&apos;s toolbar inside the chart.
+        Use the chart&apos;s own controls to zoom, pan, and explore.
       </p>
       <div className="chart-iframe-wrap">
         <iframe
