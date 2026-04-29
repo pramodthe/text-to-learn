@@ -17,12 +17,14 @@ load_dotenv()
 
 app = FastAPI(title="AG-UI LangGraph demo")
 
-_frontend = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
-# Vite preview defaults to 4173; dev uses 5173. Direct `VITE_AGENT_URL` hits also need CORS.
+_frontend = os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
+# Support both the old Vite frontend and the new Next.js frontend during migration.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         _frontend,
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
         "http://127.0.0.1:5173",
         "http://localhost:5173",
         "http://127.0.0.1:4173",

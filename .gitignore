@@ -2,6 +2,12 @@
 .DS_Store
 Thumbs.db
 
+# IDE/editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
 # Logs
 *.log
 npm-debug.log*
@@ -9,34 +15,44 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Frontend (Vite / Node)
-frontend/node_modules/
-frontend/dist/
-frontend/dist-ssr/
-frontend/.vite/
-frontend/*.local
-
-# Backend (Python)
-backend/.venv/
-backend/__pycache__/
-backend/*.py[cod]
-backend/*$py.class
-backend/.pytest_cache/
-backend/.mypy_cache/
-backend/.ruff_cache/
-
-# Secrets (keep *.example tracked)
+# Env files and secrets
 .env
-frontend/.env
+.env.*
+!.env.example
 backend/.env
+frontend/.env
 
-# Editor
-.idea/
-.vscode/*
-!.vscode/extensions.json
-*.sw?
-
-# Coverage / tooling
-.coverage
-htmlcov/
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.python-version
+.venv/
+venv/
+backend/.venv/
+backend/.venv*/
+dist/
+build/
 *.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+.npm/
+.pnpm-store/
+.yarn/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.turbo/
+coverage/
+
+# Local runtime data
+*.sqlite3
+*.db
+tmp/
+temp/

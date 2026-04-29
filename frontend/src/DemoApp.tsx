@@ -1,17 +1,34 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { HttpAgent } from "@ag-ui/client";
 import { A2UIPanel } from "./A2UIPanel";
+import { ChartIframePanel } from "./ChartIframePanel";
 import { QuizPanel, type QuizState } from "./QuizPanel";
 import { Scene3DPanel } from "./Scene3DPanel";
-import type { Scene3DState } from "./scene3dTypes";
-import { ChartIframePanel } from "./ChartIframePanel";
 import { getAgentHttpUrl } from "./agentEndpoint";
+import type { Scene3DState } from "./scene3dTypes";
+import { getOrCreateThreadId, resetThreadId } from "./threadId";
 import "./App.css";
 
 type ChatLine =
   | { kind: "user"; id: string; text: string }
-  | { kind: "assistant"; id: string; text: string }
-  | { kind: "tool"; id: string; name: string };
+  | { kind: "assistant"; id: string; text: string };
+
+type IframeTab = {
+  id: string;
+  title: string;
+  html: string;
+  kind?: string;
+  updated?: number;
+};
+
+const QUICK_ACTIONS = [
+  { label: "Quiz", key: "quiz" },
+  { label: "Calculator", key: "calculator" },
+  { label: "3D Builder", key: "scene" },
+  { label: "Plot sin(x)", key: "sin" },
+  { label: "3D Scatter", key: "scatter3d" },
+  { label: "Regression", key: "regression" },
+] as const;
 
 function readQuiz(snapshot: unknown): QuizState | null {
   if (!snapshot || typeof snapshot !== "object") return null;
@@ -54,15 +71,40 @@ function readChartIframe(snapshot: unknown): { title: string; html: string } | n
   return { title, html };
 }
 
+function readIframeTabs(snapshot: unknown): IframeTab[] | null {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const raw = (snapshot as Record<string, unknown>).iframe_tabs;
+  if (!Array.isArray(raw)) return null;
+  const tabs = raw
+    .filter((v) => v && typeof v === "object")
+    .map((v) => {
+      const row = v as Record<string, unknown>;
+      return {
+        id: typeof row.id === "string" ? row.id : "",
+        title: typeof row.title === "string" ? row.title : "Interactive UI",
+        html: typeof row.html === "string" ? row.html : "",
+        kind: typeof row.kind === "string" ? row.kind : undefined,
+        updated: typeof row.updated === "number" ? row.updated : undefined,
+      };
+    })
+    .filter((v) => v.id && v.html);
+  return tabs;
+}
+
+function readActiveIframeTabId(snapshot: unknown): string | null {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const raw = (snapshot as Record<string, unknown>).active_iframe_tab_id;
+  return typeof raw === "string" && raw.trim() ? raw : null;
+}
+
 export function DemoApp() {
-  const [agent] = useState(
-    () =>
-      new HttpAgent({
-        url: getAgentHttpUrl(),
-        threadId: crypto.randomUUID(),
-        description: "Quiz + A2UI + Plotly iframe",
-        initialState: {},
-      }),
+  const [agent, setAgent] = useState(() =>
+    new HttpAgent({
+      url: getAgentHttpUrl(),
+      threadId: getOrCreateThreadId("demo-workspace"),
+      description: "Quiz + A2UI + Plotly iframe",
+      initialState: {},
+    }),
   );
 
   const [lines, setLines] = useState<ChatLine[]>([]);
@@ -74,6 +116,11 @@ export function DemoApp() {
   const [a2uiMessages, setA2uiMessages] = useState<Record<string, unknown>[] | undefined>();
   const [scene3d, setScene3d] = useState<Scene3DState | null>(null);
   const [chartIframe, setChartIframe] = useState<{ title: string; html: string } | null>(null);
+  const [iframeTabs, setIframeTabs] = useState<IframeTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const iframeTabCountRef = useRef(0);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const quizDemoPrompt =
     "Create a short 3-question multiple-choice quiz about JavaScript basics and show the A2UI demo card.";
   const calculatorDemoPrompt = "Create an A2UI calculator and show it now.";
@@ -86,6 +133,36 @@ export function DemoApp() {
   const plotlyRegressionPrompt =
     "In one short paragraph explain linear regression, then call show_interactive_chart with chart_title 'Noisy linear fit'. python_code: np.random.seed(7); n=80; x=np.linspace(0,5,n); true_y=1.2*x-0.5; y=true_y+np.random.normal(0,0.35,n); fig=go.Figure(); fig.add_trace(go.Scatter(x=x,y=y,mode='markers',name='data')); fig.add_trace(go.Scatter(x=x,y=true_y,mode='lines',name='true line')); fig.update_layout(xaxis_title='x',yaxis_title='y',legend_title_text='');";
 
+  function createAgentForCurrentThread() {
+    return new HttpAgent({
+      url: getAgentHttpUrl(),
+      threadId: getOrCreateThreadId("demo-workspace"),
+      description: "Quiz + A2UI + Plotly iframe",
+      initialState: {},
+    });
+  }
+
+  function recoverCorruptedThread(reason: string) {
+    resetThreadId("demo-workspace");
+    const next = createAgentForCurrentThread();
+    setAgent(next);
+    setError(
+      `Recovered session after a stale tool-call state issue (${reason}). Please retry your last request.`,
+    );
+    return next;
+  }
+
+  function isRecoverableThreadError(message: string): boolean {
+    const msg = message.toLowerCase();
+    return (
+      msg.includes("tool_calls") ||
+      msg.includes("tool_call_id") ||
+      msg.includes("invalid_request_error") ||
+      msg.includes("network error") ||
+      msg.includes("failed to fetch")
+    );
+  }
+
   function applySnapshot(snapshot: unknown) {
     const q = readQuiz(snapshot);
     if (q) setQuiz(q);
@@ -95,70 +172,131 @@ export function DemoApp() {
     if (scene) setScene3d(scene);
     const ci = readChartIframe(snapshot);
     if (ci) setChartIframe(ci);
+    const tabs = readIframeTabs(snapshot);
+    if (tabs) setIframeTabs(tabs);
+    const active = readActiveIframeTabId(snapshot);
+    if (active) setActiveTabId(active);
+  }
+
+  const activeTab = useMemo(() => {
+    const found = iframeTabs.find((t) => t.id === activeTabId);
+    if (found) return found;
+    if (iframeTabs.length > 0) return iframeTabs[iframeTabs.length - 1];
+    if (chartIframe) return { id: "legacy", title: chartIframe.title, html: chartIframe.html };
+    return null;
+  }, [activeTabId, chartIframe, iframeTabs]);
+
+  useEffect(() => {
+    iframeTabCountRef.current = iframeTabs.length;
+  }, [iframeTabs.length]);
+
+  useEffect(() => {
+    const node = composerRef.current;
+    if (!node) return;
+    node.style.height = "0px";
+    node.style.height = `${Math.min(node.scrollHeight, 200)}px`;
+  }, [input]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [lines, streaming, quiz, a2uiMessages, scene3d]);
+
+  function selectTab(tabId: string) {
+    setActiveTabId(tabId);
+    agent.setState({
+      ...agent.state,
+      active_iframe_tab_id: tabId,
+    });
+  }
+
+  async function executeTurn(
+    text: string,
+    activeAgent: HttpAgent,
+    setUserVisibleErrorOnRunError: boolean,
+  ) {
+    const previousAssistantIds = new Set(
+      activeAgent.messages.filter((m) => m.role === "assistant").map((m) => m.id),
+    );
+
+    activeAgent.setState({
+      ...activeAgent.state,
+      ...((activeAgent.state as Record<string, unknown>) ?? {}),
+    });
+
+    activeAgent.addMessage({
+      role: "user",
+      id: crypto.randomUUID(),
+      content: text,
+    });
+
+    let streamedBuffer = "";
+
+    await activeAgent.runAgent(
+      {},
+      {
+        onTextMessageContentEvent: ({ textMessageBuffer }) => {
+          streamedBuffer = textMessageBuffer;
+          setStreaming(textMessageBuffer);
+        },
+        onStateSnapshotEvent: ({ event }) => {
+          applySnapshot(event.snapshot);
+        },
+        onStateChanged: ({ state }) => {
+          applySnapshot(state);
+        },
+        onRunErrorEvent: ({ event }) => {
+          if (setUserVisibleErrorOnRunError) {
+            setError(event.message ?? "Agent run failed");
+          }
+        },
+      },
+    );
+
+    const assistant = activeAgent.messages
+      .slice()
+      .reverse()
+      .find((m) => m.role === "assistant" && !previousAssistantIds.has(m.id));
+    const finalText = typeof assistant?.content === "string" ? assistant.content : streamedBuffer;
+
+    if (finalText.trim()) {
+      setLines((prev) => [
+        ...prev,
+        { kind: "assistant", id: crypto.randomUUID(), text: finalText },
+      ]);
+    }
   }
 
   async function runUserTurn(text: string) {
     if (!text.trim() || busy) return;
+    const tabsBefore = iframeTabCountRef.current;
     const userId = crypto.randomUUID();
     setLines((prev) => [...prev, { kind: "user", id: userId, text }]);
     setError(null);
     setBusy(true);
     setStreaming("");
 
-    agent.setState({
-      ...agent.state,
-      ...((agent.state as Record<string, unknown>) ?? {}),
-    });
-
-    agent.addMessage({
-      role: "user",
-      id: userId,
-      content: text,
-    });
-
-    let streamedBuffer = "";
-
     try {
-      await agent.runAgent(
-        {},
-        {
-          onTextMessageContentEvent: ({ textMessageBuffer }) => {
-            streamedBuffer = textMessageBuffer;
-            setStreaming(textMessageBuffer);
-          },
-          onStateSnapshotEvent: ({ event }) => {
-            applySnapshot(event.snapshot);
-          },
-          onStateChanged: ({ state }) => {
-            applySnapshot(state);
-          },
-          onToolCallStartEvent: ({ event }) => {
-            setLines((prev) => [
-              ...prev,
-              { kind: "tool", id: event.toolCallId, name: event.toolCallName },
-            ]);
-          },
-          onRunErrorEvent: ({ event }) => {
-            setError(event.message ?? "Agent run failed");
-          },
-        },
-      );
-
-      const assistant = agent.messages
-        .slice()
-        .reverse()
-        .find((m) => m.role === "assistant");
-      const finalText =
-        typeof assistant?.content === "string" ? assistant.content : streamedBuffer;
-
-      if (finalText.trim()) {
-        setLines((prev) => [
-          ...prev,
-          { kind: "assistant", id: crypto.randomUUID(), text: finalText },
-        ]);
-      }
+      await executeTurn(text, agent, true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      if (isRecoverableThreadError(message)) {
+        if (iframeTabCountRef.current > tabsBefore) {
+          setError(
+            "Connection interrupted after creating a workspace tab. Kept the created tab and skipped auto-retry to avoid duplicates.",
+          );
+          return;
+        }
+        const nextAgent = recoverCorruptedThread("network/tool-call mismatch");
+        try {
+          await executeTurn(text, nextAgent, false);
+          setError(null);
+        } catch (retryErr) {
+          const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          setError(retryMessage);
+        }
+      } else {
+        setError(message);
+      }
     } finally {
       setStreaming("");
       setBusy(false);
@@ -172,34 +310,27 @@ export function DemoApp() {
     await runUserTurn(text);
   }
 
-  /** A2UI button → new user turn so the LLM can react to the declarative UI action */
   function handleA2UIAction(detail: string) {
     void runUserTurn(detail);
   }
 
+  function resetWorkspace() {
+    resetThreadId("demo-workspace");
+    setAgent(createAgentForCurrentThread());
+    setLines([]);
+    setInput("");
+    setStreaming("");
+    setBusy(false);
+    setError(null);
+    setQuiz(null);
+    setA2uiMessages(undefined);
+    setScene3d(null);
+    setChartIframe(null);
+    setIframeTabs([]);
+    setActiveTabId(null);
+  }
+
   function runQuizDemo() {
-    const stamp = new Date().toLocaleTimeString();
-    setQuiz({
-      title: `JavaScript Basics Demo (${stamp})`,
-      created: true,
-      questions: [
-        {
-          prompt: "Which keyword declares a block-scoped variable in JavaScript?",
-          choices: ["var", "const", "define", "scope"],
-          correct_index: 1,
-        },
-        {
-          prompt: "What is the result type of `typeof null` in JavaScript?",
-          choices: ["null", "object", "undefined", "number"],
-          correct_index: 1,
-        },
-        {
-          prompt: "Which array method creates a new array with transformed items?",
-          choices: ["forEach()", "map()", "push()", "splice()"],
-          correct_index: 1,
-        },
-      ],
-    });
     void runUserTurn(quizDemoPrompt);
   }
 
@@ -223,111 +354,191 @@ export function DemoApp() {
     void runUserTurn(plotlyRegressionPrompt);
   }
 
+  function runQuickAction(action: (typeof QUICK_ACTIONS)[number]["key"]) {
+    if (action === "quiz") return runQuizDemo();
+    if (action === "calculator") return runCalculatorDemo();
+    if (action === "scene") return run3dBuilderDemo();
+    if (action === "sin") return runPlotlySinDemo();
+    if (action === "scatter3d") return runPlotly3dDemo();
+    return runPlotlyRegressionDemo();
+  }
+
+  function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void send();
+    }
+  }
+
   return (
-    <div className="chat-root demo-shared">
-      <header className="chat-header">
-        <h1>Quiz + A2UI + Plotly (AG-UI)</h1>
-        <p className="chat-sub">
-          <strong>Quiz</strong> uses shared LangGraph state (<code>quiz</code>) streamed as{" "}
-          <code>STATE_SNAPSHOT</code>. <strong>A2UI</strong> uses the same snapshot (
-          <code>a2ui_messages</code>) with Google&apos;s <code>@a2ui/react</code> renderer.{" "}
-          <strong>Plotly</strong> runs on the server; the client shows <code>chart_iframe</code> HTML in a
-          sandboxed iframe (Plotly.js from CDN — zoom, pan, tooltips, 3D rotation).
-        </p>
-      </header>
+    <div className="chat-root demo-shared v0-shell">
+      <section className="v0-chat-pane">
+        <div className="v0-chat-topbar">
+          <div>
+            <p className="v0-chat-topbar-label">AI Workspace</p>
+            <h2>Chat</h2>
+          </div>
+          <button type="button" className="v0-reset-btn" onClick={resetWorkspace}>
+            New chat
+          </button>
+        </div>
 
-      <div className="demo-grid demo-grid-3">
-        <QuizPanel key={quiz?.title ?? "no-quiz"} quiz={quiz} />
-        <A2UIPanel messages={a2uiMessages} onA2UIAction={handleA2UIAction} />
-        <Scene3DPanel scene={scene3d} />
-      </div>
-
-      <div className="demo-chart-plotly-row">
-        <ChartIframePanel title={chartIframe?.title ?? "Interactive chart"} html={chartIframe?.html ?? null} />
-      </div>
-
-      <div className="chat-column chat-column-wide">
-        <div className="chat-panel" role="log" aria-live="polite">
-          {lines.length === 0 && !streaming && (
-            <p className="chat-empty">
-              Try: &quot;Make me a 3-question quiz about JavaScript&quot; then &quot;Show the A2UI demo&quot;,
-              &quot;Create an A2UI calculator&quot;, &quot;Show a 3D builder&quot;, or ask for a Plotly chart
-              (e.g. regression, surfaces) — the model writes Python that becomes an interactive figure here.
-            </p>
-          )}
-          {lines.map((line) => (
-            <div
-              key={line.id}
-              className={
-                line.kind === "user"
-                  ? "bubble user"
-                  : line.kind === "assistant"
-                    ? "bubble assistant"
-                    : "bubble tool"
-              }
-            >
-              {line.kind === "tool" ? (
-                <>
-                  <span className="tool-label">Tool</span> <code>{line.name}</code>
-                </>
-              ) : (
-                line.text
-              )}
+        <div className="v0-chat-scroll" role="log" aria-live="polite">
+          {lines.length === 0 && !streaming ? (
+            <div className="v0-chat-empty-state">
+              <p className="v0-chat-eyebrow">AG-UI Workspace</p>
+              <h1>What can we build together?</h1>
+              <p className="chat-empty">
+                Ask for a quiz, calculator, 3D builder, or a generated chart. The live preview stays on the right,
+                like the v0 reference, while shared state components continue in chat.
+              </p>
             </div>
-          ))}
-          {streaming ? (
-            <div className="bubble assistant streaming">{streaming}</div>
+          ) : (
+            <>
+              {lines.map((line) => (
+                <div
+                  key={line.id}
+                  className={
+                    line.kind === "user"
+                      ? "bubble-row user"
+                      : "bubble-row assistant"
+                  }
+                >
+                  <div
+                    className={
+                      line.kind === "user"
+                        ? "bubble user"
+                        : "bubble assistant"
+                    }
+                  >
+                    {line.text}
+                  </div>
+                </div>
+              ))}
+              {streaming ? (
+                <div className="bubble-row assistant">
+                  <div className="bubble assistant streaming">{streaming}</div>
+                </div>
+              ) : null}
+              {quiz ? (
+                <div className="chat-inline-card">
+                  <QuizPanel key={quiz.title} quiz={quiz} />
+                </div>
+              ) : null}
+              {a2uiMessages ? (
+                <div className="chat-inline-card">
+                  <A2UIPanel messages={a2uiMessages} onA2UIAction={handleA2UIAction} />
+                </div>
+              ) : null}
+              {scene3d ? (
+                <div className="chat-inline-card">
+                  <Scene3DPanel scene={scene3d} />
+                </div>
+              ) : null}
+              <div ref={chatEndRef} />
+            </>
+          )}
+        </div>
+
+        <div className="v0-chat-footer">
+          <div className="v0-suggestions" aria-label="Quick actions">
+            {QUICK_ACTIONS.map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                className="v0-suggestion"
+                disabled={busy}
+                onClick={() => runQuickAction(action.key)}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+
+          {error ? <div className="chat-error">{error}</div> : null}
+
+          <form
+            className="chat-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            <div className="chat-compose">
+              <textarea
+                ref={composerRef}
+                value={input}
+                placeholder="Message the agent…"
+                disabled={busy}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+              />
+              <div className="chat-compose-meta">
+                <span>{busy ? "Creating your app..." : "Enter to send. Shift+Enter for a new line."}</span>
+                <button type="submit" disabled={busy || !input.trim()}>
+                  {busy ? "Running..." : "Send"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section className="v0-preview-pane" aria-label="Preview">
+        <div className="v0-preview-frame">
+          <div className="v0-preview-nav">
+            <div className="artifact-browser-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </div>
+            <div className="artifact-browser-address">
+              {activeTab ? `preview://${activeTab.id}` : "Your preview appears here..."}
+            </div>
+            <div className="v0-preview-status">{busy ? "Streaming" : "Preview"}</div>
+          </div>
+
+          <div className="workspace-tab-strip" role="tablist" aria-label="Interactive UI tabs">
+            {iframeTabs.length === 0 ? (
+              <span className="workspace-tab-empty">No preview yet. Ask for a chart or generated UI.</span>
+            ) : (
+              iframeTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={(activeTab?.id ?? "") === tab.id}
+                  className={`workspace-tab ${activeTab?.id === tab.id ? "is-active" : ""}`}
+                  onClick={() => selectTab(tab.id)}
+                  title={tab.id}
+                >
+                  <span className="workspace-tab-title">{tab.title}</span>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="artifact-stage">
+            <ChartIframePanel
+              title={activeTab?.title ?? "Interactive chart"}
+              html={activeTab?.html ?? null}
+            />
+          </div>
+
+          {!activeTab ? (
+            <div className="v0-preview-hints">
+              <div className="v0-preview-hint-card">
+                <p className="v0-preview-hint-label">Prompt</p>
+                <p>Plot a sine wave and explain it briefly.</p>
+              </div>
+              <div className="v0-preview-hint-card">
+                <p className="v0-preview-hint-label">Prompt</p>
+                <p>Build a 3D scene with a cube, sphere, and cylinder.</p>
+              </div>
+            </div>
           ) : null}
         </div>
-
-        {error ? <div className="chat-error">{error}</div> : null}
-
-        <div className="chat-quick-actions">
-          <button type="button" className="chat-demo-btn" disabled={busy} onClick={runQuizDemo}>
-            {busy ? "Running demo..." : "Run Quiz Demo"}
-          </button>
-          <button
-            type="button"
-            className="chat-demo-btn"
-            disabled={busy}
-            onClick={runCalculatorDemo}
-          >
-            {busy ? "Running demo..." : "Run Calculator"}
-          </button>
-          <button type="button" className="chat-demo-btn" disabled={busy} onClick={run3dBuilderDemo}>
-            {busy ? "Running demo..." : "Run 3D Builder"}
-          </button>
-          <button type="button" className="chat-demo-btn" disabled={busy} onClick={runPlotlySinDemo}>
-            {busy ? "Running demo..." : "Plotly sin(x)"}
-          </button>
-          <button type="button" className="chat-demo-btn" disabled={busy} onClick={runPlotly3dDemo}>
-            {busy ? "Running demo..." : "Plotly 3D scatter"}
-          </button>
-          <button type="button" className="chat-demo-btn" disabled={busy} onClick={runPlotlyRegressionDemo}>
-            {busy ? "Running demo..." : "Plotly regression"}
-          </button>
-        </div>
-
-        <form
-          className="chat-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send();
-          }}
-        >
-          <input
-            type="text"
-            value={input}
-            placeholder="Message the agent…"
-            disabled={busy}
-            onChange={(e) => setInput(e.target.value)}
-            autoComplete="off"
-          />
-          <button type="submit" disabled={busy || !input.trim()}>
-            {busy ? "Running…" : "Send"}
-          </button>
-        </form>
-      </div>
+      </section>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { HttpAgent } from "@ag-ui/client";
 import { getAgentHttpUrl } from "./agentEndpoint";
+import { getOrCreateThreadId } from "./threadId";
 import "./App.css";
 
 type ChatLine =
@@ -20,7 +21,7 @@ export function AgUiChat() {
     () =>
       new HttpAgent({
         url: getAgentHttpUrl(),
-        threadId: crypto.randomUUID(),
+        threadId: getOrCreateThreadId("agui-chat"),
         description: "LangGraph agent with shared board state (AG-UI)",
         initialState: { board_items: [] as string[] },
       }),

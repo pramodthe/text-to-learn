@@ -32,6 +32,14 @@ def _last_wins(left: Any, right: Any) -> Any:
     return left
 
 
+def _extend_list(left: Any, right: Any) -> list[Any]:
+    """LangGraph reducer: append right list onto left list."""
+    base = list(left) if isinstance(left, list) else []
+    if isinstance(right, list):
+        return base + right
+    return base
+
+
 class SharedDemoState(AgentState[None]):
     """Checkpointed fields streamed to the client as AG-UI state snapshots."""
 
@@ -44,6 +52,10 @@ class SharedDemoState(AgentState[None]):
     """{title, objects:[{id,shape,color,size,position}], updated} consumed by Scene3DPanel."""
     chart_iframe: NotRequired[Annotated[dict[str, Any], _last_wins]]
     """{title, html: standalone Plotly HTML, updated} — rendered in a sandboxed iframe (Plotly.js CDN)."""
+    iframe_tabs: NotRequired[Annotated[list[dict[str, Any]], _extend_list]]
+    """Append-only tab history: [{id,title,html,kind,created_at,updated}]"""
+    active_iframe_tab_id: NotRequired[Annotated[str, _last_wins]]
+    """The active tab id selected in the iframe workspace."""
 
 
 def _normalize_questions(raw: list[dict]) -> list[dict[str, Any]]:
@@ -306,6 +318,16 @@ def show_interactive_chart(
     """
     html = execute_plotly_iframe_html(python_code)
     title = chart_title.strip() or "Chart"
+    tab_id = f"iframe-{random.randint(100000, 999999)}"
+    stamp = random.randint(1000, 9999)
+    tab_entry = {
+        "id": tab_id,
+        "title": title,
+        "html": html,
+        "kind": "plotly_chart",
+        "created_at": stamp,
+        "updated": stamp,
+    }
     return Command(
         update={
             "chart_iframe": {
@@ -313,9 +335,36 @@ def show_interactive_chart(
                 "html": html,
                 "updated": random.randint(1000, 9999),
             },
+            "iframe_tabs": [tab_entry],
+            "active_iframe_tab_id": tab_id,
             "messages": [
                 ToolMessage(
-                    content=f"Interactive chart “{title}” is ready in the Plotly iframe (zoom/pan in the chart toolbar).",
+                    content=(
+                        f"Interactive chart “{title}” is ready as a new iframe tab "
+                        f"({tab_id}) with zoom/pan in the Plotly toolbar."
+                    ),
+                    tool_call_id=tool_call_id,
+                )
+            ],
+        }
+    )
+
+
+@tool
+def set_active_iframe_tab(
+    tab_id: str,
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Set active iframe tab id in shared state. Pass the tab id from iframe_tabs[].id."""
+    needle = tab_id.strip()
+    if not needle:
+        raise ValueError("tab_id cannot be empty.")
+    return Command(
+        update={
+            "active_iframe_tab_id": needle,
+            "messages": [
+                ToolMessage(
+                    content=f"Set active iframe tab to {needle!r}.",
                     tool_call_id=tool_call_id,
                 )
             ],
@@ -374,7 +423,8 @@ def build_langgraph_agent() -> LangGraphAgent:
             "OPENAI_API_KEY is not set. Copy backend/.env.example to backend/.env."
         )
     model_name = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    llm = ChatOpenAI(model=model_name, temperature=0.3)
+    base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
+    llm = ChatOpenAI(model=model_name, temperature=0.3, base_url=base_url)
     graph = create_agent(
         llm,
         [
@@ -383,6 +433,7 @@ def build_langgraph_agent() -> LangGraphAgent:
             show_a2ui_calculator,
             show_a2ui_3d_builder,
             show_interactive_chart,
+            set_active_iframe_tab,
             handle_scene_action,
             add_scene_shape,
             set_scene_3d,
@@ -399,6 +450,8 @@ def build_langgraph_agent() -> LangGraphAgent:
             "5) Interactive charts: When the user asks to plot, graph, visualize data, or explain a concept with a chart, "
             "call show_interactive_chart. python_code must assign `fig` using go, px, np, pd "
             "(e.g. fig = go.Figure(...); fig.update_layout(...)). No imports — they are stripped.\n"
+            "   Each show_interactive_chart call creates a new tab in iframe_tabs and makes it active.\n"
+            "   If the user asks to open/switch to a previous interactive UI, use set_active_iframe_tab.\n"
             "6) Scene editing: Use set_scene_3d, add_scene_shape, and clear_scene_3d to modify scene_3d.\n"
             "   In set_scene_3d.objects[].shape use only cube, sphere, or cylinder (not 'rect' or 'mesh').\n"
             "7) For A2UI action text like agui.scene_add_cube, agui.scene_add_sphere, agui.scene_add_cylinder, "
