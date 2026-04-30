@@ -7,7 +7,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(360px, 0.92fr);
   min-height: 100vh;
+  height: 100dvh;
   background: #fff;
+  overflow: hidden;
 }
 
 .v0-chat-pane,
@@ -19,6 +21,8 @@
   display: flex;
   flex-direction: column;
   background: #fff;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .v0-preview-pane {

@@ -120,7 +120,7 @@ export function DemoApp() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const iframeTabCountRef = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const quizDemoPrompt =
     "Create a short 3-question multiple-choice quiz about JavaScript basics and show the A2UI demo card.";
   const calculatorDemoPrompt = "Create an A2UI calculator and show it now.";
@@ -198,7 +198,10 @@ export function DemoApp() {
   }, [input]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const behavior = streaming ? "auto" : "smooth";
+    el.scrollTo({ top: el.scrollHeight, behavior });
   }, [lines, streaming, quiz, a2uiMessages, scene3d]);
 
   function selectTab(tabId: string) {
@@ -383,7 +386,7 @@ export function DemoApp() {
           </button>
         </div>
 
-        <div className="v0-chat-scroll" role="log" aria-live="polite">
+        <div ref={chatScrollRef} className="v0-chat-scroll" role="log" aria-live="polite">
           {lines.length === 0 && !streaming ? (
             <div className="v0-chat-empty-state">
               <p className="v0-chat-eyebrow">Learning workspace</p>
@@ -435,7 +438,6 @@ export function DemoApp() {
                   <Scene3DPanel scene={scene3d} />
                 </div>
               ) : null}
-              <div ref={chatEndRef} />
             </>
           )}
         </div>

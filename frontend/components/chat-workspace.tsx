@@ -129,7 +129,7 @@ export function ChatWorkspace() {
   const [iframeTabs, setIframeTabs] = useState<IframeTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   /** Avoid setState + A2UIPanel work on every duplicate AG-UI snapshot (same a2ui_messages). */
   const lastA2uiSnapshotSigRef = useRef<string | null>(null);
 
@@ -158,7 +158,12 @@ export function ChatWorkspace() {
   }, [input]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const el = chatScrollRef.current;
+    if (!el) return;
+    // Scroll the message pane only. `scrollIntoView` on a sentinel also scrolls the viewport,
+    // which moves the absolutely positioned composer with the page.
+    const behavior = streaming ? "auto" : "smooth";
+    el.scrollTo({ top: el.scrollHeight, behavior });
     // Do not depend on a2uiMessages — snapshots fire many times per run and would spam scroll + layout.
   }, [turns, streaming, quiz, scene3d]);
 
@@ -340,7 +345,7 @@ export function ChatWorkspace() {
 
       <div className="workspace-body">
         <section className="chat-column">
-          <div className="chat-scroll">
+          <div ref={chatScrollRef} className="chat-scroll">
           {turns.length === 0 ? (
             <section className="hero">
               <p className="hero-eyebrow">Start here</p>
@@ -381,7 +386,6 @@ export function ChatWorkspace() {
               <Scene3DPanel scene={scene3d} />
             </div>
           ) : null}
-          <div ref={endRef} />
           </div>
 
         <footer className="composer-shell">
